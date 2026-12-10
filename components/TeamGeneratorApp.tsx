@@ -54,6 +54,7 @@ import {
   type SelectedMemberTarget,
 } from "./MoveParticipantPanel";
 import { TeamCard } from "./TeamCard";
+import { WhyWeBuiltThis } from "./WhyWeBuiltThis";
 
 export function TeamGeneratorApp() {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -834,6 +835,8 @@ export function TeamGeneratorApp() {
             </p>
           </section>
         )}
+
+        <WhyWeBuiltThis />
       </main>
 
       {/* 6. FOOTER MARQUEE */}
