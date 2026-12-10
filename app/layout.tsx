@@ -22,10 +22,22 @@ const spaceMono = Space_Mono({
   display: "swap",
 });
 
+const SITE_TITLE = "Reverse Rebuilt 101 | SheBuilds Chennai";
+const SITE_DESCRIPTION =
+  "Round 2 — Reverse Engineering. Random team generator for the SheBuilds Chennai Chapter meetup.";
+
 export const metadata: Metadata = {
-  title: "Reverse Rebuilt 101 — Team Generator | SheBuilds Chennai Chapter",
-  description:
-    "Client-side Round 2 Reverse Engineering random team generator and PDF exporter for SheBuilds Chennai Chapter.",
+  title: SITE_TITLE,
+  description: SITE_DESCRIPTION,
+  openGraph: {
+    title: SITE_TITLE,
+    description: SITE_DESCRIPTION,
+  },
+  twitter: {
+    card: "summary",
+    title: SITE_TITLE,
+    description: SITE_DESCRIPTION,
+  },
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {

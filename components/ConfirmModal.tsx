@@ -73,12 +73,12 @@ export function ConfirmModal({
             id="shuffle-confirm-desc"
             className="text-sm sm:text-base font-medium text-ink/90 mb-6"
           >
-            This will replace the current{" "}
+            This will replace all teams, including your manual changes. Any of
+            the current{" "}
             <span className="font-mono font-bold">
               {teamCount} {teamCount === 1 ? "team" : "teams"}
             </span>{" "}
-            with a brand-new random pairing. Any teams already announced or
-            exported will no longer match.
+            already announced or exported will no longer match.
           </p>
 
           <div className="flex flex-col-reverse sm:flex-row gap-3 sm:justify-end">

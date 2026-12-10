@@ -22,30 +22,43 @@ import {
   XCircle,
 } from "lucide-react";
 import {
-  deduplicateNames,
   findCaseInsensitiveDuplicates,
   parseParticipantsFile,
   type ParsedParticipants,
 } from "@/lib/parseExcel";
 import {
+  addParticipantToTeams,
   clearSavedTeams,
+  countTeamParticipants,
+  flattenTeamEntries,
   generateTeams,
   loadSavedTeams,
+  moveParticipantToNewTeam,
+  moveParticipantToTeam,
   saveTeamsToStorage,
+  swapParticipants,
   type GeneratedTeamsRecord,
+  type ParticipantEntry,
+  type Team,
 } from "@/lib/pairTeams";
 import { exportTeamsPdf } from "@/lib/exportPdf";
+import { AddParticipantForm } from "./AddParticipantForm";
 import { BackgroundDecor } from "./BackgroundDecor";
 import { ClickSpark } from "./ClickSpark";
 import { ConfirmModal } from "./ConfirmModal";
 import { DecryptedText } from "./DecryptedText";
 import { FooterMarquee } from "./FooterMarquee";
 import { Magnet } from "./Magnet";
+import {
+  MoveParticipantPanel,
+  type SelectedMemberTarget,
+} from "./MoveParticipantPanel";
 import { TeamCard } from "./TeamCard";
 
 export function TeamGeneratorApp() {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const resultsRef = useRef<HTMLElement | null>(null);
+  const selectedTriggerRef = useRef<HTMLButtonElement | null>(null);
   const uploadInputId = useId();
 
   const [isDragging, setIsDragging] = useState(false);
@@ -53,6 +66,9 @@ export function TeamGeneratorApp() {
   const [isExporting, setIsExporting] = useState(false);
 
   const [parsed, setParsed] = useState<ParsedParticipants | null>(null);
+  const [parsedManualFlags, setParsedManualFlags] = useState<boolean[]>([]);
+  const [teamsSyncedWithUpload, setTeamsSyncedWithUpload] = useState(false);
+
   const [parseError, setParseError] = useState<string | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
 
@@ -61,6 +77,8 @@ export function TeamGeneratorApp() {
   );
   const [generationId, setGenerationId] = useState(1);
   const [isShuffleModalOpen, setIsShuffleModalOpen] = useState(false);
+  const [selectedMember, setSelectedMember] =
+    useState<SelectedMemberTarget | null>(null);
 
   useEffect(() => {
     const saved = loadSavedTeams();
@@ -86,11 +104,15 @@ export function TeamGeneratorApp() {
 
     if (!result.ok) {
       setParsed(null);
+      setParsedManualFlags([]);
+      setTeamsSyncedWithUpload(false);
       setParseError(result.error);
       return;
     }
 
     setParsed(result.data);
+    setParsedManualFlags(result.data.names.map(() => false));
+    setTeamsSyncedWithUpload(false);
   }, []);
 
   const handleFileInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -128,9 +150,39 @@ export function TeamGeneratorApp() {
     }
   };
 
+  const appendToParsedList = useCallback(
+    (name: string, isManual: boolean) => {
+      setParsed((prev) => {
+        if (!prev) return prev;
+        const nextNames = [...prev.names, name];
+        const { duplicates, duplicateTotalCount } =
+          findCaseInsensitiveDuplicates(nextNames);
+        return {
+          ...prev,
+          names: nextNames,
+          duplicates,
+          duplicateTotalCount,
+        };
+      });
+      setParsedManualFlags((prev) => [...prev, isManual]);
+    },
+    []
+  );
+
   const handleRemoveDuplicates = () => {
     if (!parsed) return;
-    const uniqueNames = deduplicateNames(parsed.names);
+    const seen = new Set<string>();
+    const uniqueNames: string[] = [];
+    const uniqueManualFlags: boolean[] = [];
+
+    parsed.names.forEach((name, idx) => {
+      const key = name.toLowerCase();
+      if (seen.has(key)) return;
+      seen.add(key);
+      uniqueNames.push(name);
+      uniqueManualFlags.push(Boolean(parsedManualFlags[idx]));
+    });
+
     const { duplicates, duplicateTotalCount } =
       findCaseInsensitiveDuplicates(uniqueNames);
 
@@ -140,60 +192,224 @@ export function TeamGeneratorApp() {
       duplicates,
       duplicateTotalCount,
     });
+    setParsedManualFlags(uniqueManualFlags);
   };
 
   const runTeamGeneration = useCallback(
-    (sourceNames: readonly string[], sourceFileName: string | null) => {
-      if (sourceNames.length === 0) return;
+    (
+      sourceEntries: readonly ParticipantEntry[],
+      sourceFileName: string | null,
+      scrollToResults: boolean
+    ) => {
+      if (sourceEntries.length === 0) return;
 
-      const teams = generateTeams(sourceNames);
+      const teams = generateTeams(sourceEntries);
       const record: GeneratedTeamsRecord = {
         teams,
-        participantCount: sourceNames.length,
+        participantCount: countTeamParticipants(teams),
         generatedAtIso: new Date().toISOString(),
         sourceFileName,
       };
 
       setTeamsRecord(record);
       setGenerationId((prev) => prev + 1);
+      setSelectedMember(null);
       setExportError(null);
       saveTeamsToStorage(record);
 
-      window.requestAnimationFrame(() => {
-        resultsRef.current?.scrollIntoView({
-          behavior: "smooth",
-          block: "start",
+      if (scrollToResults) {
+        window.requestAnimationFrame(() => {
+          resultsRef.current?.scrollIntoView({
+            behavior: "smooth",
+            block: "start",
+          });
         });
-      });
+      }
     },
     []
   );
 
   const handleGenerateClick = () => {
     if (!parsed || parsed.names.length === 0) return;
-    runTeamGeneration(parsed.names, parsed.fileName);
+    const entries: ParticipantEntry[] = parsed.names.map((name, idx) => ({
+      name,
+      isManual: Boolean(parsedManualFlags[idx]),
+    }));
+    setTeamsSyncedWithUpload(true);
+    runTeamGeneration(entries, parsed.fileName, true);
   };
+
+  const updateEditedTeams = useCallback(
+    (nextTeams: Team[]) => {
+      setTeamsRecord((prev) => {
+        if (!prev) return prev;
+        const updated: GeneratedTeamsRecord = {
+          ...prev,
+          teams: nextTeams,
+          participantCount: countTeamParticipants(nextTeams),
+        };
+        saveTeamsToStorage(updated);
+        return updated;
+      });
+      setSelectedMember(null);
+      selectedTriggerRef.current = null;
+      setExportError(null);
+    },
+    []
+  );
+
+  const handleUploadAddParticipant = (
+    name: string,
+    targetTeam?: number | "new"
+  ) => {
+    if (!parsed) return;
+    appendToParsedList(name, true);
+
+    if (teamsRecord && teamsSyncedWithUpload) {
+      const openIdx = teamsRecord.teams.findIndex((t) => t.members.length < 2);
+      const resolvedTarget =
+        targetTeam !== undefined ? targetTeam : openIdx >= 0 ? openIdx : "new";
+      const nextTeams = addParticipantToTeams(
+        teamsRecord.teams,
+        name,
+        resolvedTarget
+      );
+      updateEditedTeams(nextTeams);
+    }
+  };
+
+  const handleResultsAddParticipant = (
+    name: string,
+    targetTeam?: number | "new"
+  ) => {
+    if (!teamsRecord) return;
+    const openIdx = teamsRecord.teams.findIndex((t) => t.members.length < 2);
+    const resolvedTarget =
+      targetTeam !== undefined ? targetTeam : openIdx >= 0 ? openIdx : "new";
+    const nextTeams = addParticipantToTeams(
+      teamsRecord.teams,
+      name,
+      resolvedTarget
+    );
+    updateEditedTeams(nextTeams);
+
+    if (parsed && teamsSyncedWithUpload) {
+      appendToParsedList(name, true);
+    }
+  };
+
+  const handleSelectMember = useCallback(
+    (teamIndex: number, memberIndex: number, buttonEl: HTMLButtonElement) => {
+      if (!teamsRecord) return;
+      const team = teamsRecord.teams[teamIndex];
+      const memberName = team?.members[memberIndex];
+      if (!memberName) return;
+
+      if (
+        selectedMember &&
+        selectedMember.teamIndex === teamIndex &&
+        selectedMember.memberIndex === memberIndex
+      ) {
+        setSelectedMember(null);
+        return;
+      }
+
+      const rect = buttonEl.getBoundingClientRect();
+      selectedTriggerRef.current = buttonEl;
+      setSelectedMember({
+        teamIndex,
+        memberIndex,
+        memberName,
+        anchorRect: {
+          top: rect.top,
+          left: rect.left,
+          right: rect.right,
+          bottom: rect.bottom,
+          width: rect.width,
+          height: rect.height,
+        },
+      });
+    },
+    [selectedMember, teamsRecord]
+  );
+
+  const handleCloseMovePanel = useCallback(() => {
+    const trigger = selectedTriggerRef.current;
+    setSelectedMember(null);
+    window.requestAnimationFrame(() => {
+      if (trigger && document.contains(trigger)) {
+        trigger.focus();
+      }
+    });
+  }, []);
+
+  const handleMoveToTeam = useCallback(
+    (targetTeamIdx: number) => {
+      if (!teamsRecord || !selectedMember) return;
+      const nextTeams = moveParticipantToTeam(
+        teamsRecord.teams,
+        selectedMember.teamIndex,
+        selectedMember.memberIndex,
+        targetTeamIdx
+      );
+      updateEditedTeams(nextTeams);
+    },
+    [selectedMember, teamsRecord, updateEditedTeams]
+  );
+
+  const handleSwapWithMember = useCallback(
+    (targetTeamIdx: number, targetMemberIdx: number) => {
+      if (!teamsRecord || !selectedMember) return;
+      const nextTeams = swapParticipants(
+        teamsRecord.teams,
+        selectedMember.teamIndex,
+        selectedMember.memberIndex,
+        targetTeamIdx,
+        targetMemberIdx
+      );
+      updateEditedTeams(nextTeams);
+    },
+    [selectedMember, teamsRecord, updateEditedTeams]
+  );
+
+  const handleMoveToNewTeam = useCallback(() => {
+    if (!teamsRecord || !selectedMember) return;
+    const nextTeams = moveParticipantToNewTeam(
+      teamsRecord.teams,
+      selectedMember.teamIndex,
+      selectedMember.memberIndex
+    );
+    updateEditedTeams(nextTeams);
+  }, [selectedMember, teamsRecord, updateEditedTeams]);
 
   const handleShuffleAgainRequest = () => {
     if (!teamsRecord) return;
+    setSelectedMember(null);
     setIsShuffleModalOpen(true);
   };
 
   const handleConfirmShuffle = () => {
     setIsShuffleModalOpen(false);
-    if (parsed && parsed.names.length > 0) {
-      runTeamGeneration(parsed.names, parsed.fileName);
+    if (teamsRecord) {
+      const currentEntries = flattenTeamEntries(teamsRecord.teams);
+      runTeamGeneration(currentEntries, teamsRecord.sourceFileName, false);
       return;
     }
-    if (teamsRecord) {
-      const existingNames = teamsRecord.teams.flatMap((t) => t.members);
-      runTeamGeneration(existingNames, teamsRecord.sourceFileName);
+    if (parsed && parsed.names.length > 0) {
+      const entries: ParticipantEntry[] = parsed.names.map((name, idx) => ({
+        name,
+        isManual: Boolean(parsedManualFlags[idx]),
+      }));
+      setTeamsSyncedWithUpload(true);
+      runTeamGeneration(entries, parsed.fileName, false);
     }
   };
 
   const handleClearResults = () => {
     clearSavedTeams();
     setTeamsRecord(null);
+    setTeamsSyncedWithUpload(false);
+    setSelectedMember(null);
     setExportError(null);
   };
 
@@ -450,6 +666,7 @@ export function TeamGeneratorApp() {
                     >
                       {parsed.names.map((name, idx) => {
                         const isDup = duplicateKeys.has(name.toLowerCase());
+                        const isManual = Boolean(parsedManualFlags[idx]);
                         return (
                           <li
                             key={`${idx}-${name}`}
@@ -461,11 +678,29 @@ export function TeamGeneratorApp() {
                               {String(idx + 1).padStart(2, "0")}
                             </span>
                             <span>{name}</span>
+                            {isManual && (
+                              <span className="rounded-[4px] border border-ink bg-yellow px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase text-ink">
+                                MANUAL
+                              </span>
+                            )}
                           </li>
                         );
                       })}
                     </ul>
                   </div>
+
+                  {/* Manual entry block under parsed-names preview */}
+                  <AddParticipantForm
+                    existingNames={parsed.names}
+                    teams={
+                      teamsRecord && teamsSyncedWithUpload
+                        ? teamsRecord.teams
+                        : undefined
+                    }
+                    helperText="Missed someone in the sheet? Add them here."
+                    variant="upload"
+                    onAdd={handleUploadAddParticipant}
+                  />
                 </div>
               )}
             </div>
@@ -495,59 +730,68 @@ export function TeamGeneratorApp() {
             aria-live="polite"
             className="mt-10 w-full"
           >
-            {/* Summary & Actions Header */}
-            <div className="neo-card bg-white p-4 sm:p-5 mb-7 flex flex-col md:flex-row md:items-center md:justify-between gap-4">
-              <div>
-                <p className="font-mono text-[11px] font-bold uppercase tracking-widest text-maroon mb-1">
-                  Round 2 Pairings Ready
-                </p>
-                <h2
-                  id="results-summary-heading"
-                  className="font-display text-2xl sm:text-3xl uppercase tracking-tight text-ink"
-                >
-                  {teamsRecord.participantCount}{" "}
-                  {teamsRecord.participantCount === 1
-                    ? "participant"
-                    : "participants"}{" "}
-                  → {teamsRecord.teams.length}{" "}
-                  {teamsRecord.teams.length === 1 ? "team" : "teams"}
-                </h2>
-                {teamsRecord.teams.some((t) => t.isSolo) && (
-                  <p className="mt-1 font-mono text-xs font-bold text-muted">
-                    Odd count: final team assigned as SOLO (max 2 per team).
+            {/* Summary, Actions & Toolbar Add Form */}
+            <div className="neo-card bg-white p-4 sm:p-5 mb-7">
+              <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
+                <div>
+                  <p className="font-mono text-[11px] font-bold uppercase tracking-widest text-maroon mb-1">
+                    Round 2 Pairings Ready
                   </p>
-                )}
+                  <h2
+                    id="results-summary-heading"
+                    className="font-display text-2xl sm:text-3xl uppercase tracking-tight text-ink"
+                  >
+                    {teamsRecord.participantCount}{" "}
+                    {teamsRecord.participantCount === 1
+                      ? "participant"
+                      : "participants"}{" "}
+                    → {teamsRecord.teams.length}{" "}
+                    {teamsRecord.teams.length === 1 ? "team" : "teams"}
+                  </h2>
+                  {teamsRecord.teams.some((t) => t.isSolo) && (
+                    <p className="mt-1 font-mono text-xs font-bold text-muted">
+                      Odd count or solo assignment: marked with SOLO (max 2 per team).
+                    </p>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={handleShuffleAgainRequest}
+                    className="neo-btn-sm neo-focus bg-yellow text-ink font-mono text-xs sm:text-sm font-bold uppercase px-4 py-2.5 inline-flex items-center gap-2"
+                  >
+                    <Shuffle className="w-4 h-4 stroke-[2.5]" aria-hidden="true" />
+                    <span>SHUFFLE AGAIN</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleDownloadPdf}
+                    disabled={isExporting}
+                    className="neo-btn-sm neo-focus bg-teal text-ink font-mono text-xs sm:text-sm font-bold uppercase px-4 py-2.5 inline-flex items-center gap-2"
+                  >
+                    <Download className="w-4 h-4 stroke-[2.5]" aria-hidden="true" />
+                    <span>{isExporting ? "EXPORTING..." : "DOWNLOAD PDF"}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleClearResults}
+                    className="neo-btn-sm neo-focus bg-white text-ink font-mono text-xs sm:text-sm font-bold uppercase px-3.5 py-2.5 inline-flex items-center gap-1.5"
+                  >
+                    <Trash2 className="w-4 h-4 stroke-[2.5]" aria-hidden="true" />
+                    <span>Clear</span>
+                  </button>
+                </div>
               </div>
 
-              <div className="flex flex-wrap items-center gap-3">
-                <button
-                  type="button"
-                  onClick={handleShuffleAgainRequest}
-                  className="neo-btn-sm neo-focus bg-yellow text-ink font-mono text-xs sm:text-sm font-bold uppercase px-4 py-2.5 inline-flex items-center gap-2"
-                >
-                  <Shuffle className="w-4 h-4 stroke-[2.5]" aria-hidden="true" />
-                  <span>SHUFFLE AGAIN</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={handleDownloadPdf}
-                  disabled={isExporting}
-                  className="neo-btn-sm neo-focus bg-teal text-ink font-mono text-xs sm:text-sm font-bold uppercase px-4 py-2.5 inline-flex items-center gap-2"
-                >
-                  <Download className="w-4 h-4 stroke-[2.5]" aria-hidden="true" />
-                  <span>{isExporting ? "EXPORTING..." : "DOWNLOAD PDF"}</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={handleClearResults}
-                  className="neo-btn-sm neo-focus bg-white text-ink font-mono text-xs sm:text-sm font-bold uppercase px-3.5 py-2.5 inline-flex items-center gap-1.5"
-                >
-                  <Trash2 className="w-4 h-4 stroke-[2.5]" aria-hidden="true" />
-                  <span>Clear</span>
-                </button>
-              </div>
+              <AddParticipantForm
+                existingNames={teamsRecord.teams.flatMap((t) => t.members)}
+                teams={teamsRecord.teams}
+                variant="toolbar"
+                onAdd={handleResultsAddParticipant}
+              />
             </div>
 
             {exportError && (
@@ -566,22 +810,43 @@ export function TeamGeneratorApp() {
             )}
 
             {/* Team Cards Grid */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5 sm:gap-6">
+            <div
+              key={generationId}
+              className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5 sm:gap-6"
+            >
               {teamsRecord.teams.map((team, idx) => (
                 <TeamCard
-                  key={`${generationId}-${team.teamNumber}`}
+                  key={team.teamNumber}
                   team={team}
                   index={idx}
-                  generationId={generationId}
+                  selectedMemberIndex={
+                    selectedMember?.teamIndex === idx
+                      ? selectedMember.memberIndex
+                      : null
+                  }
+                  onSelectMember={handleSelectMember}
                 />
               ))}
             </div>
+
+            <p className="mt-5 text-center font-mono text-xs font-bold text-muted">
+              Click a name to move or swap it.
+            </p>
           </section>
         )}
       </main>
 
       {/* 6. FOOTER MARQUEE */}
       <FooterMarquee />
+
+      <MoveParticipantPanel
+        selected={selectedMember}
+        teams={teamsRecord?.teams ?? []}
+        onClose={handleCloseMovePanel}
+        onMoveToTeam={handleMoveToTeam}
+        onSwapWithMember={handleSwapWithMember}
+        onMoveToNewTeam={handleMoveToNewTeam}
+      />
 
       <ConfirmModal
         isOpen={isShuffleModalOpen}
